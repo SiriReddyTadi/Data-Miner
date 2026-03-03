@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dm-cli"
+version = "1.0.0"
+description = "NSE Stock Trading Anomaly Miner — Data Mining CLI"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "pandas",
+    "numpy",
+    "scikit-learn",
+    "mlxtend",
+    "seaborn",
+    "matplotlib",
+    "imbalanced-learn",
+    "scipy",
+]
+
+[project.scripts]
+dm = "dm_cli.app:main"
+
+[tool.setuptools.packages.find]
+include = ["dm_cli*"]
