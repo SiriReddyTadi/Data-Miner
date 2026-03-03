@@ -1,9 +1,9 @@
 """
 Data Exploration & Dissimilarity Measures
 ==========================================
-- Load NSE Nifty50 data
-- Compute basic statistics per stock
-- Plot histograms for price and volume
+- Load and inspect any CSV dataset
+- Compute basic statistics per group
+- Plot histograms for numeric columns
 - Jaccard and Euclidean dissimilarity (from scratch)
 """
 
@@ -14,76 +14,121 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import seaborn as sns
+from dm_cli.utils import show_image
 
 
 # ── Data Loading ──────────────────────────────────────────────
 
-def load_data(filepath):
-    """Load CSV, parse dates, sort by Date and Symbol."""
-    df = pd.read_csv(filepath, parse_dates=['Date'])
-    df.sort_values(['Symbol', 'Date'], inplace=True)
+def load_data(filepath, config):
+    """Load CSV, parse dates if available, sort by group and date."""
+    date_col = config.get('date_col')
+    parse = [date_col] if date_col else None
+    try:
+        df = pd.read_csv(filepath, parse_dates=parse)
+    except UnicodeDecodeError:
+        df = pd.read_csv(filepath, parse_dates=parse, encoding='latin-1')
+
+    group_col = config.get('group_col')
+    if group_col and date_col and group_col in df.columns and date_col in df.columns:
+        df.sort_values([group_col, date_col], inplace=True)
+    elif date_col and date_col in df.columns:
+        df.sort_values(date_col, inplace=True)
+
     df.reset_index(drop=True, inplace=True)
-    print(f"Loaded {len(df)} rows, {df['Symbol'].nunique()} stocks")
-    print(f"Date range: {df['Date'].min()} to {df['Date'].max()}")
+
+    group_msg = f", {df[group_col].nunique()} groups" if group_col else ""
+    print(f"Loaded {len(df)} rows, {len(df.columns)} columns{group_msg}")
+    if date_col and date_col in df.columns:
+        print(f"Date range: {df[date_col].min()} to {df[date_col].max()}")
     return df
 
 
 # ── Basic Statistics ──────────────────────────────────────────
 
-def compute_basic_stats(df):
-    """Compute mean, variance, std, min, max, skewness per stock for Close and Volume."""
-    stats = df.groupby('Symbol').agg(
-        Close_Mean=('Close', 'mean'),
-        Close_Var=('Close', 'var'),
-        Close_Std=('Close', 'std'),
-        Close_Min=('Close', 'min'),
-        Close_Max=('Close', 'max'),
-        Close_Skew=('Close', 'skew'),
-        Volume_Mean=('Volume', 'mean'),
-        Volume_Var=('Volume', 'var'),
-        Volume_Std=('Volume', 'std'),
-        Volume_Min=('Volume', 'min'),
-        Volume_Max=('Volume', 'max'),
-        Volume_Skew=('Volume', 'skew'),
-    ).round(2)
+def compute_basic_stats(df, config):
+    """Compute mean, variance, std, min, max, skewness per group for numeric columns."""
+    group_col = config.get('group_col')
+    numeric_cols = config.get('numeric_cols', [])
 
-    print("\n===== Basic Statistics Per Stock =====")
+    if not numeric_cols:
+        print("  No numeric columns selected for statistics.")
+        return None
+
+    agg_dict = {}
+    for col in numeric_cols:
+        if col in df.columns:
+            agg_dict[f'{col}_Mean'] = (col, 'mean')
+            agg_dict[f'{col}_Var'] = (col, 'var')
+            agg_dict[f'{col}_Std'] = (col, 'std')
+            agg_dict[f'{col}_Min'] = (col, 'min')
+            agg_dict[f'{col}_Max'] = (col, 'max')
+            agg_dict[f'{col}_Skew'] = (col, 'skew')
+
+    if group_col and group_col in df.columns:
+        stats = df.groupby(group_col).agg(**agg_dict).round(2)
+    else:
+        # No grouping — compute overall stats
+        stats_data = {}
+        for col in numeric_cols:
+            if col in df.columns:
+                stats_data[f'{col}_Mean'] = df[col].mean()
+                stats_data[f'{col}_Var'] = df[col].var()
+                stats_data[f'{col}_Std'] = df[col].std()
+                stats_data[f'{col}_Min'] = df[col].min()
+                stats_data[f'{col}_Max'] = df[col].max()
+                stats_data[f'{col}_Skew'] = df[col].skew()
+        stats = pd.DataFrame([stats_data]).round(2)
+
+    print(f"\n===== Basic Statistics =====")
     print(stats.to_string())
     return stats
 
 
 # ── Histograms ────────────────────────────────────────────────
 
-def plot_histograms(df, output_dir):
-    """Plot Close price and Volume histograms for top 6 stocks by row count."""
-    top_stocks = df['Symbol'].value_counts().head(6).index.tolist()
+def plot_histograms(df, output_dir, config):
+    """Plot histograms for selected numeric columns, grouped if applicable."""
+    group_col = config.get('group_col')
+    numeric_cols = config.get('numeric_cols', [])
 
-    # Close price histograms
-    fig, axes = plt.subplots(2, 3, figsize=(15, 8))
-    fig.suptitle('Close Price Distribution (Top 6 Stocks)', fontsize=14)
-    for ax, stock in zip(axes.flatten(), top_stocks):
-        data = df[df['Symbol'] == stock]['Close'].dropna()
-        ax.hist(data, bins=40, color='steelblue', edgecolor='white', alpha=0.8)
-        ax.set_title(stock, fontsize=10)
-        ax.set_xlabel('Close Price')
-        ax.set_ylabel('Frequency')
-    plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'histograms_close_price.png'), dpi=150)
-    plt.close()
+    for col in numeric_cols:
+        if col not in df.columns:
+            continue
 
-    # Volume histograms
-    fig, axes = plt.subplots(2, 3, figsize=(15, 8))
-    fig.suptitle('Volume Distribution (Top 6 Stocks)', fontsize=14)
-    for ax, stock in zip(axes.flatten(), top_stocks):
-        data = df[df['Symbol'] == stock]['Volume'].dropna()
-        ax.hist(data, bins=40, color='coral', edgecolor='white', alpha=0.8)
-        ax.set_title(stock, fontsize=10)
-        ax.set_xlabel('Volume')
-        ax.set_ylabel('Frequency')
-    plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'histograms_volume.png'), dpi=150)
-    plt.close()
-    print("Saved histograms to outputs/")
+        if group_col and group_col in df.columns:
+            top_groups = df[group_col].value_counts().head(6).index.tolist()
+            n = len(top_groups)
+            if n == 0:
+                continue
+            rows = (n + 2) // 3
+            fig, axes = plt.subplots(rows, 3, figsize=(15, 4 * rows))
+            if rows == 1:
+                axes = np.array([axes])  # ensure 2D for flatten()
+            fig.suptitle(f'{col} Distribution (Top {n} groups)', fontsize=14)
+            for ax, grp in zip(axes.flatten()[:n], top_groups):
+                data = df[df[group_col] == grp][col].dropna()
+                ax.hist(data, bins=40, color='steelblue', edgecolor='white', alpha=0.8)
+                ax.set_title(str(grp), fontsize=10)
+                ax.set_xlabel(col)
+                ax.set_ylabel('Frequency')
+            # Hide empty axes
+            for ax in axes.flatten()[n:]:
+                ax.set_visible(False)
+        else:
+            fig, ax = plt.subplots(figsize=(10, 5))
+            ax.hist(df[col].dropna(), bins=40, color='steelblue', edgecolor='white', alpha=0.8)
+            ax.set_title(f'{col} Distribution', fontsize=14)
+            ax.set_xlabel(col)
+            ax.set_ylabel('Frequency')
+
+        plt.tight_layout()
+        fname = f'histograms_{col.lower().replace(" ", "_")}.png'
+        fpath = os.path.join(output_dir, fname)
+        plt.savefig(fpath, dpi=150)
+        plt.close()
+        show_image(fpath)
+
+    print("Histograms saved and opened")
 
 
 # ── Dissimilarity Measures (from scratch) ─────────────────────
@@ -108,24 +153,31 @@ def euclidean_dissimilarity(vec1, vec2):
     return np.sqrt(np.sum(diff ** 2))
 
 
-def compute_dissimilarity_matrix(df, output_dir):
+def compute_dissimilarity_matrix(df, output_dir, config):
     """
-    Build feature vectors per stock (mean Close, mean Volume, std Close, std Volume),
-    then compute pairwise Jaccard and Euclidean dissimilarity.
+    Build feature vectors per group, then compute pairwise
+    Jaccard and Euclidean dissimilarity.
     """
-    # Build feature vectors per stock
-    stock_features = df.groupby('Symbol').agg(
-        mean_close=('Close', 'mean'),
-        std_close=('Close', 'std'),
-        mean_volume=('Volume', 'mean'),
-        std_volume=('Volume', 'std'),
-    ).dropna()
+    group_col = config.get('group_col')
+    numeric_cols = config.get('numeric_cols', [])
 
-    stocks = stock_features.index.tolist()
-    n = len(stocks)
-    features = stock_features.values
+    if not group_col or group_col not in df.columns:
+        print("  Dissimilarity requires a group-by column. Skipping.")
+        return None, None
 
-    # Normalize features to [0, 1] for Jaccard (binarize at median)
+    # Build feature vectors per group (mean and std of each numeric col)
+    agg_dict = {}
+    for col in numeric_cols:
+        if col in df.columns:
+            agg_dict[f'mean_{col}'] = (col, 'mean')
+            agg_dict[f'std_{col}'] = (col, 'std')
+
+    group_features = df.groupby(group_col).agg(**agg_dict).dropna()
+    groups = group_features.index.tolist()
+    n = len(groups)
+    features = group_features.values
+
+    # Normalize for Jaccard (binarize at median)
     medians = np.median(features, axis=0)
     binary_features = (features > medians).astype(int)
 
@@ -141,44 +193,40 @@ def compute_dissimilarity_matrix(df, output_dir):
         for j in range(n):
             jaccard_matrix[i][j] = jaccard_dissimilarity(binary_features[i], binary_features[j])
 
-    # Plot Euclidean heatmap
+    # Plot heatmaps
     fig, axes = plt.subplots(1, 2, figsize=(20, 8))
 
-    sns.heatmap(euclidean_matrix, xticklabels=stocks, yticklabels=stocks,
+    sns.heatmap(euclidean_matrix, xticklabels=groups, yticklabels=groups,
                 cmap='YlOrRd', ax=axes[0], fmt='.0f')
-    axes[0].set_title('Euclidean Dissimilarity Between Stocks')
+    axes[0].set_title('Euclidean Dissimilarity')
     axes[0].tick_params(axis='both', labelsize=7)
 
-    sns.heatmap(jaccard_matrix, xticklabels=stocks, yticklabels=stocks,
+    sns.heatmap(jaccard_matrix, xticklabels=groups, yticklabels=groups,
                 cmap='Blues', ax=axes[1], annot=False)
-    axes[1].set_title('Jaccard Dissimilarity Between Stocks')
+    axes[1].set_title('Jaccard Dissimilarity')
     axes[1].tick_params(axis='both', labelsize=7)
 
     plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'dissimilarity_heatmaps.png'), dpi=150)
+    fpath = os.path.join(output_dir, 'dissimilarity_heatmaps.png')
+    plt.savefig(fpath, dpi=150)
     plt.close()
-    print("Saved dissimilarity heatmaps to outputs/")
+    show_image(fpath)
+    print("Dissimilarity heatmaps saved and opened")
 
     return euclidean_matrix, jaccard_matrix
 
 
 # ── Main ──────────────────────────────────────────────────────
 
-def run_exploration(data_path, output_dir):
+def run_exploration(data_path, output_dir, config):
     """Run all exploration tasks."""
     print("\n" + "="*60)
     print("  DATA EXPLORATION & DISSIMILARITY")
     print("="*60)
 
-    df = load_data(data_path)
-    stats = compute_basic_stats(df)
-    plot_histograms(df, output_dir)
-    euclidean_mat, jaccard_mat = compute_dissimilarity_matrix(df, output_dir)
+    df = load_data(data_path, config)
+    stats = compute_basic_stats(df, config)
+    plot_histograms(df, output_dir, config)
+    euclidean_mat, jaccard_mat = compute_dissimilarity_matrix(df, output_dir, config)
 
     return df, stats
-
-
-if __name__ == '__main__':
-    os.makedirs('outputs', exist_ok=True)
-    data_path = os.path.join('data', 'NIFTY50_all.csv')
-    run_exploration(data_path, 'outputs')

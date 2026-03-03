@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dm-cli"
+name = "data-miner"
 version = "1.0.0"
-description = "NSE Stock Trading Anomaly Miner — Data Mining CLI"
+description = "A general-purpose interactive data mining CLI"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [

@@ -1,7 +1,7 @@
 """
 Classification
 ===============
-- Build features from pattern occurrences
+- Build features from numeric columns
 - Decision Tree, Naive Bayes, SVM classifiers
 - Ensemble methods: Bagging, Boosting, Random Forest
 - SMOTE for class imbalance
@@ -14,6 +14,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from dm_cli.utils import show_image, show_csv
 
 from sklearn.model_selection import train_test_split
 from sklearn.tree import DecisionTreeClassifier
@@ -28,40 +29,77 @@ from imblearn.over_sampling import SMOTE
 
 # ── Feature Preparation ──────────────────────────────────────
 
-def prepare_features(df):
+def prepare_features(df, config):
     """
     Create feature matrix and labels for classification.
-    Features: price stats, volume, price change, etc.
-    Label: profitable (1) if next-day close > today's close, else loss (0).
+    Features: rolling stats, percentage changes from numeric columns.
+    Label: auto-generated (next value goes up=1, down=0) or user-specified target.
     """
     print("\nPreparing features for classification...")
 
+    group_col = config.get('group_col')
+    numeric_cols = config.get('numeric_cols', [])
+    target_col = config.get('target_col')
+
     feature_df = df.copy()
+    feature_cols = []
 
-    # Compute price change and volatility features
-    feature_df['Price_Change'] = feature_df.groupby('Symbol')['Close'].pct_change()
-    feature_df['Volatility'] = feature_df['High'] - feature_df['Low']
-    feature_df['Range_Pct'] = feature_df['Volatility'] / feature_df['Close']
-    feature_df['Volume_Change'] = feature_df.groupby('Symbol')['Volume'].pct_change()
-    feature_df['Close_Prev_Ratio'] = feature_df['Close'] / feature_df['Prev Close']
+    # Generate features from each numeric column
+    for col in numeric_cols:
+        if col not in feature_df.columns:
+            continue
 
-    # Rolling features (5-day window)
-    for col in ['Close', 'Volume']:
-        feature_df[f'{col}_MA5'] = feature_df.groupby('Symbol')[col].transform(
-            lambda x: x.rolling(5, min_periods=1).mean()
-        )
-        feature_df[f'{col}_Std5'] = feature_df.groupby('Symbol')[col].transform(
-            lambda x: x.rolling(5, min_periods=1).std()
-        )
+        # Percentage change
+        pct_col = f'{col}_PctChange'
+        if group_col and group_col in feature_df.columns:
+            feature_df[pct_col] = feature_df.groupby(group_col)[col].pct_change()
+        else:
+            feature_df[pct_col] = feature_df[col].pct_change()
+        feature_cols.append(pct_col)
 
-    # Label: next-day return (profitable = 1, loss = 0)
-    feature_df['Next_Close'] = feature_df.groupby('Symbol')['Close'].shift(-1)
-    feature_df['Label'] = (feature_df['Next_Close'] > feature_df['Close']).astype(int)
+        # Rolling mean (5-window)
+        ma_col = f'{col}_MA5'
+        if group_col and group_col in feature_df.columns:
+            feature_df[ma_col] = feature_df.groupby(group_col)[col].transform(
+                lambda x: x.rolling(5, min_periods=1).mean()
+            )
+        else:
+            feature_df[ma_col] = feature_df[col].rolling(5, min_periods=1).mean()
+        feature_cols.append(ma_col)
 
-    # Drop rows with NaN
-    feature_cols = ['Price_Change', 'Volatility', 'Range_Pct', 'Volume_Change',
-                    'Close_Prev_Ratio', 'Close_MA5', 'Volume_MA5',
-                    'Close_Std5', 'Volume_Std5']
+        # Rolling std (5-window)
+        std_col = f'{col}_Std5'
+        if group_col and group_col in feature_df.columns:
+            feature_df[std_col] = feature_df.groupby(group_col)[col].transform(
+                lambda x: x.rolling(5, min_periods=1).std()
+            )
+        else:
+            feature_df[std_col] = feature_df[col].rolling(5, min_periods=1).std()
+        feature_cols.append(std_col)
+
+    # Label generation
+    if target_col and target_col in feature_df.columns:
+        # Use first numeric col to predict if target goes up
+        primary = numeric_cols[0] if numeric_cols else target_col
+        if group_col and group_col in feature_df.columns:
+            feature_df['Next_Val'] = feature_df.groupby(group_col)[primary].shift(-1)
+        else:
+            feature_df['Next_Val'] = feature_df[primary].shift(-1)
+        feature_df['Label'] = (feature_df['Next_Val'] > feature_df[primary]).astype(int)
+    else:
+        # Default: predict if first numeric col goes up next period
+        primary = numeric_cols[0] if numeric_cols else None
+        if primary and primary in feature_df.columns:
+            if group_col and group_col in feature_df.columns:
+                feature_df['Next_Val'] = feature_df.groupby(group_col)[primary].shift(-1)
+            else:
+                feature_df['Next_Val'] = feature_df[primary].shift(-1)
+            feature_df['Label'] = (feature_df['Next_Val'] > feature_df[primary]).astype(int)
+        else:
+            print("  Cannot generate labels. No numeric columns available.")
+            return None, None, []
+
+    # Drop NaN rows
     feature_df = feature_df.dropna(subset=feature_cols + ['Label'])
 
     X = feature_df[feature_cols].values
@@ -71,7 +109,7 @@ def prepare_features(df):
     X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
 
     print(f"  Features shape: {X.shape}")
-    print(f"  Label distribution: Profitable={np.sum(y==1)}, Loss={np.sum(y==0)}")
+    print(f"  Label distribution: Up={np.sum(y==1)}, Down={np.sum(y==0)}")
 
     return X, y, feature_cols
 
@@ -79,14 +117,28 @@ def prepare_features(df):
 # ── SMOTE for Class Imbalance ─────────────────────────────────
 
 def apply_smote(X_train, y_train):
-    """Apply SMOTE to handle class imbalance."""
+    """Apply SMOTE to handle class imbalance. Skips if only one class."""
+    unique_classes = np.unique(y_train)
+    if len(unique_classes) < 2:
+        print("\n  SMOTE skipped — only one class present in training data")
+        return X_train, y_train
+
+    min_class_count = min(np.sum(y_train == c) for c in unique_classes)
+    if min_class_count < 2:
+        print("\n  SMOTE skipped — minority class has too few samples")
+        return X_train, y_train
+
     print("\nApplying SMOTE for class balancing...")
-    smote = SMOTE(random_state=42)
-    X_resampled, y_resampled = smote.fit_resample(X_train, y_train)
-    print(f"  Before: {len(y_train)} samples")
-    print(f"  After:  {len(y_resampled)} samples")
-    print(f"  Class 0: {np.sum(y_resampled==0)}, Class 1: {np.sum(y_resampled==1)}")
-    return X_resampled, y_resampled
+    try:
+        smote = SMOTE(random_state=42, k_neighbors=min(5, min_class_count - 1))
+        X_resampled, y_resampled = smote.fit_resample(X_train, y_train)
+        print(f"  Before: {len(y_train)} samples")
+        print(f"  After:  {len(y_resampled)} samples")
+        print(f"  Class 0: {np.sum(y_resampled==0)}, Class 1: {np.sum(y_resampled==1)}")
+        return X_resampled, y_resampled
+    except Exception as e:
+        print(f"\n  SMOTE failed ({e}), proceeding without balancing")
+        return X_train, y_train
 
 
 # ── Classifiers ───────────────────────────────────────────────
@@ -123,7 +175,6 @@ def evaluate_all(models, X_test, y_test):
     for name, model in models.items():
         y_pred = model.predict(X_test)
 
-        # AUC-ROC (requires probability estimates)
         try:
             y_prob = model.predict_proba(X_test)[:, 1]
             auc = roc_auc_score(y_test, y_prob)
@@ -165,30 +216,55 @@ def plot_roc_curves(models, X_test, y_test, output_dir):
     plt.legend(fontsize=10)
     plt.grid(alpha=0.3)
     plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, 'roc_curves.png'), dpi=150)
+    fpath = os.path.join(output_dir, 'roc_curves.png')
+    plt.savefig(fpath, dpi=150)
     plt.close()
-    print("\nSaved ROC curves to outputs/")
+    show_image(fpath)
+    print("ROC curves saved and opened")
 
 
 # ── Main ──────────────────────────────────────────────────────
 
-def run_classification(df, output_dir):
+def run_classification(df, output_dir, config):
     """Run all classification tasks."""
     print("\n" + "="*60)
     print("  CLASSIFICATION")
     print("="*60)
 
     # Prepare features
-    X, y, feature_names = prepare_features(df)
+    X, y, feature_names = prepare_features(df, config)
+    if X is None:
+        return {}, pd.DataFrame()
+
+    # Guard: too few samples
+    if len(X) < 10:
+        print("\n  ⚠ Too few samples for classification (need at least 10). Skipping.")
+        return {}, pd.DataFrame()
+
+    # Guard: single class
+    unique_classes = np.unique(y)
+    if len(unique_classes) < 2:
+        print(f"\n  ⚠ Only one class found (label={unique_classes[0]}). Cannot classify. Skipping.")
+        return {}, pd.DataFrame()
 
     # Scale features
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
 
-    # Train-test split
-    X_train, X_test, y_train, y_test = train_test_split(
-        X_scaled, y, test_size=0.3, random_state=42, stratify=y
-    )
+    # Train-test split (use stratify only if both classes have enough samples)
+    min_class = min(np.sum(y == c) for c in unique_classes)
+    try:
+        if min_class >= 2:
+            X_train, X_test, y_train, y_test = train_test_split(
+                X_scaled, y, test_size=0.3, random_state=42, stratify=y
+            )
+        else:
+            X_train, X_test, y_train, y_test = train_test_split(
+                X_scaled, y, test_size=0.3, random_state=42
+            )
+    except ValueError as e:
+        print(f"\n  ⚠ Cannot split data: {e}. Skipping classification.")
+        return {}, pd.DataFrame()
 
     # Apply SMOTE on training set
     X_train_sm, y_train_sm = apply_smote(X_train, y_train)
@@ -200,15 +276,11 @@ def run_classification(df, output_dir):
     results_df = evaluate_all(models, X_test, y_test)
 
     # Save results
-    results_df.to_csv(os.path.join(output_dir, 'classifier_comparison.csv'), index=False)
+    csv_path = os.path.join(output_dir, 'classifier_comparison.csv')
+    results_df.to_csv(csv_path, index=False)
+    show_csv(results_df, 'Classifier Comparison')
 
     # Plot ROC curves
     plot_roc_curves(models, X_test, y_test, output_dir)
 
     return models, results_df
-
-
-if __name__ == '__main__':
-    os.makedirs('outputs', exist_ok=True)
-    df = pd.read_csv('data/NIFTY50_all.csv', parse_dates=['Date'])
-    run_classification(df, 'outputs')
