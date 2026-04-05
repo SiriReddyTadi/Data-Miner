@@ -62,10 +62,16 @@ def error(msg):
 
 
 def show_image(filepath):
-    """Open an image in the default macOS viewer."""
+    """Open an image using the default system viewer."""
     if os.path.exists(filepath):
-        import subprocess
-        subprocess.Popen(['open', filepath], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if sys.platform == "win32":
+            os.startfile(filepath)
+        elif sys.platform == "darwin":
+            import subprocess
+            subprocess.Popen(['open', filepath], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            import subprocess
+            subprocess.Popen(['xdg-open', filepath], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"  {GRAY}Opened: {os.path.basename(filepath)}{RESET}")
 
 

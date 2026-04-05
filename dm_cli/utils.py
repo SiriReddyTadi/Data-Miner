@@ -7,10 +7,17 @@ import subprocess
 
 
 def show_image(filepath):
-    """Open a saved PNG in macOS Preview automatically."""
+    """Open a saved PNG automatically, cross-platform."""
     if os.path.exists(filepath):
-        subprocess.Popen(['open', filepath],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        import sys
+        if sys.platform == "win32":
+            os.startfile(filepath)
+        elif sys.platform == "darwin":
+            subprocess.Popen(['open', filepath],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(['xdg-open', filepath],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def show_csv(df, label="", max_rows=20):
